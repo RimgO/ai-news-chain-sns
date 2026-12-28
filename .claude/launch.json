@@ -3,8 +3,8 @@
   "configurations": [
     {
       "name": "news-chain",
-      "runtimeExecutable": "node",
-      "runtimeArgs": ["server.js"],
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "3210", "--directory", "docs"],
       "port": 3210
     }
   ]

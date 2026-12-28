@@ -1,0 +1,19 @@
+name: 記事をシェア
+description: ニュース記事を知人にシェアする
+title: "記事をシェア"
+labels: ["news"]
+body:
+  - type: input
+    id: url
+    attributes:
+      label: 記事のURL
+      placeholder: https://example.com/article
+    validations:
+      required: true
+  - type: textarea
+    id: note
+    attributes:
+      label: ひとこと
+      description: どこが気になったか（任意）
+    validations:
+      required: false

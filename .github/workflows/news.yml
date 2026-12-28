@@ -1,0 +1,96 @@
+name: 記事のプレビューを付ける
+
+# 「記事をシェア」フォームで作られた Issue に、記事のタイトル・画像・説明を書き足す。
+# Issue の中身は誰でも書けるので、シェルには渡さず github-script の中だけで扱う。
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  enrich:
+    if: contains(github.event.issue.body, '### 記事のURL')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const body = issue.body || '';
+            const target = { ...context.repo, issue_number: issue.number };
+
+            const section = (name) => {
+              const m = new RegExp(`### ${name}\\s*\\n+([\\s\\S]*?)(?=\\n### |$)`).exec(body);
+              const v = m ? m[1].trim() : '';
+              return v === '_No response_' ? '' : v;
+            };
+            const note = section('ひとこと').slice(0, 2000);
+
+            let url;
+            try { url = new URL(section('記事のURL').split(/\s+/)[0]); } catch { /* 下で扱う */ }
+            if (!url || !/^https?:$/.test(url.protocol)) {
+              await github.rest.issues.removeLabel({ ...target, name: 'news' }).catch(() => {});
+              await github.rest.issues.createComment({ ...target, body: '記事のURLを読み取れませんでした。`https://` で始まるURLを入れて、もう一度シェアしてください。' });
+              return;
+            }
+
+            const decode = (s) => s
+              .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16) || 32))
+              .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n) || 32))
+              .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+            const meta = (html, key) => {
+              const tag = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${key}["'][^>]*>`, 'i'))?.[0];
+              const m = tag && tag.match(/content=(?:"([^"]*)"|'([^']*)')/i);
+              return m ? decode(m[1] ?? m[2]).replace(/\s+/g, ' ').trim() : '';
+            };
+
+            const host = url.hostname.replace(/^www\./, '');
+            const data = { url: url.href, title: '', description: '', image: '', site: host, note };
+            try {
+              const res = await fetch(url, {
+                signal: AbortSignal.timeout(8000),
+                headers: { 'User-Agent': 'Mozilla/5.0 (compatible; link-preview)', Accept: 'text/html,*/*;q=0.5', 'Accept-Language': 'ja,en;q=0.8' },
+              });
+              const type = res.headers.get('content-type') || '';
+              if (res.ok && /html/i.test(type)) {
+                const buf = Buffer.from(await res.arrayBuffer()).subarray(0, 600000);
+                const charset = /charset=["']?([\w-]+)/i.exec(type)?.[1] || /charset=["']?([\w-]+)/i.exec(buf.subarray(0, 4096).toString('latin1'))?.[1] || 'utf-8';
+                let html;
+                try { html = new TextDecoder(charset).decode(buf); } catch { html = buf.toString('utf8'); }
+                data.title = meta(html, 'og:title') || decode(html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '').replace(/\s+/g, ' ').trim();
+                data.description = meta(html, 'og:description') || meta(html, 'description');
+                data.site = meta(html, 'og:site_name') || host;
+                const img = meta(html, 'og:image');
+                if (img) {
+                  try {
+                    const iu = new URL(img, res.url || url);
+                    if (/^https?:$/.test(iu.protocol)) data.image = iu.href;
+                  } catch { /* 画像URLが壊れていたら無視 */ }
+                }
+              }
+            } catch (e) {
+              core.warning(`プレビューを取得できませんでした: ${e.message}`);
+            }
+            data.title = (data.title || host).slice(0, 200);
+            data.description = data.description.slice(0, 400);
+            data.site = data.site.slice(0, 100);
+
+            // 記事側の文字列が Markdown やメンションとして働かないようにする
+            const md = (s) => s.replace(/[\\`*_{}\[\]()#+!|<>~]/g, '\\$&').replace(/@/g, '@\u200b');
+            // HTML コメントを閉じられないよう < > - を JSON のエスケープにする
+            const json = JSON.stringify(data).replace(/[<>-]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+            const link = `<${data.url.replace(/[<>]/g, encodeURIComponent)}>`;
+
+            const lines = [`<!-- news-chain ${json} -->`];
+            if (note) lines.push(note, '', '---');
+            if (data.image) lines.push(`[![](${data.image.replace(/[()\s]/g, encodeURIComponent)})](${link})`, '');
+            lines.push(`### [${md(data.title)}](${link})`);
+            if (data.description) lines.push('', md(data.description));
+            lines.push('', `${md(data.site)}`);
+
+            await github.rest.issues.update({ ...target, title: data.title, body: lines.join('\n') });
+            await github.rest.issues.addLabels({ ...target, labels: ['news'] });
