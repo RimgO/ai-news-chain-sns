@@ -140,9 +140,30 @@ function card(issue) {
     details);
 }
 
-function composer() {
-  const url = h('input', { class: 'field', type: 'url', inputmode: 'url', required: true, placeholder: '記事のURLを貼る', 'aria-label': '記事のURL' });
-  const note = h('textarea', { class: 'field', maxlength: 2000, placeholder: 'ひとこと（任意）— どこが気になった？', 'aria-label': 'ひとこと' });
+// 他のアプリの共有メニューから開かれたとき (?title=&text=&url=) の中身を取り出す。
+// アプリによってURLが url ではなく text に入ってくるので、両方から探す。
+function takeShared() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('url') && !q.has('text') && !q.has('title')) return null;
+  history.replaceState(null, '', location.pathname);
+  const text = q.get('text') || '';
+  const title = q.get('title') || '';
+  const url = [q.get('url') || '', text, title].map((s) => /https?:\/\/[^\s<>"']+/i.exec(s)?.[0]).find(Boolean);
+  if (!url) return { url: '', note: '' };
+  // URLと記事タイトルを除いた残りがあれば、ひとことの下書きにする
+  const rest = text.replace(url, '').trim();
+  return { url, note: rest && rest !== title.trim() ? rest : '' };
+}
+
+function composer(shared) {
+  const url = h('input', { class: 'field', type: 'url', inputmode: 'url', required: true, placeholder: '記事のURLを貼る', 'aria-label': '記事のURL', value: shared?.url || null });
+  const note = h('textarea', { class: 'field', maxlength: 2000, placeholder: 'ひとこと（任意）— どこが気になった？', 'aria-label': 'ひとこと' }, shared?.note || '');
+  if (shared) {
+    setTimeout(() => {
+      (shared.url ? note : url).focus();
+      toast(shared.url ? '記事を受け取りました。ひとことを添えて「シェア」を押してください。' : '共有された内容にURLが見つかりませんでした。');
+    });
+  }
   return h('form', { class: 'card composer', onsubmit: (e) => {
     e.preventDefault();
     const q = new URLSearchParams({ template: 'news.yml', url: url.value.trim(), note: note.value });
@@ -191,7 +212,7 @@ async function main() {
       h('div', { class: 'brand' }, h('b', {}, 'ニュースチェーン'), h('span', {}, h('a', { href: `${GH}/issues`, target: '_blank', rel: 'noopener' }, 'GitHubで見る ↗'))),
       h('nav', { class: 'tabs' }, h('a', { href: '#', class: 'on', onclick: (e) => { e.preventDefault(); load(true); } }, 'フィード（押すと更新）')))),
     h('main', {},
-      composer(),
+      composer(takeShared()),
       h('form', { class: 'filter', onsubmit: (e) => { e.preventDefault(); load(true); } },
         who, h('button', { class: 'btn ghost' }, '絞り込む')),
       list, moreBtn));
@@ -199,3 +220,4 @@ async function main() {
 }
 
 main();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
